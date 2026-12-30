@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E-Moto VR</title>
+<style>body{margin:0;overflow:hidden}</style>
+<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script type="importmap">
+{"imports":{
+ "three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+ "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// Game-balance values, not official specs. top = m/s
+const BIKES = {
+  lbx:   {name:'Sur-Ron Light Bee X', top:21, acc:9,  turn:2.3, color:0x222222, wheel:.33, grip:1},
+  ultra: {name:'Sur-Ron Ultra Bee',   top:25, acc:11, turn:2.0, color:0x2266ff, wheel:.36, grip:1},
+  varg:  {name:'Stark Varg',          top:30, acc:15, turn:1.9, color:0xdd2222, wheel:.40, grip:1},
+  ninja: {name:'Kawasaki Ninja e-1',  top:28, acc:8,  turn:1.6, color:0x44cc22, wheel:.32, grip:.55, sport:true}
+};
+
+// ---------- Scene ----------
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87bde8);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, .05, 500);
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig, new THREE.HemisphereLight(0xffffff, 0x665544, 2.2));
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Terrain ----------
+// x, z, radius, height
+const JUMPS = [[0,-30,7,1.6],[0,-55,9,2.4],[30,-40,8,2],[-35,-10,10,2.6],[25,30,7,1.5],[-20,45,12,3]];
+function ground(x,z){
+  let h = 0;
+  for (const [jx,jz,r,jh] of JUMPS){
+    const d = Math.hypot(x-jx, z-jz);
+    if (d < r) h += jh*(Math.cos(Math.PI*d/r)+1)/2;
+  }
+  return h;
+}
+const geo = new THREE.PlaneGeometry(240,240,240,240);
+geo.rotateX(-Math.PI/2);
+const pos = geo.attributes.position, cols = [];
+for (let i=0;i<pos.count;i++){
+  const y = ground(pos.getX(i), pos.getZ(i));
+  pos.setY(i,y);
+  const c = new THREE.Color(y>.05 ? 0x9a6b3f : 0x7d5a38).multiplyScalar(.85+Math.random()*.3);
+  cols.push(c.r,c.g,c.b);
+}
+geo.setAttribute('color', new THREE.Float32BufferAttribute(cols,3));
+geo.computeVertexNormals();
+scene.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({vertexColors:true})));
+for (let i=0;i<90;i++){
+  const a = i/90*Math.PI*2;
+  const tree = new THREE.Mesh(new THREE.ConeGeometry(2,7,8), new THREE.MeshLambertMaterial({color:0x2f6b35}));
+  tree.position.set(Math.cos(a)*112, 3.5, Math.sin(a)*112);
+  scene.add(tree);
+}
+
+// ---------- Bikes ----------
+function makeBike(key, withRider){
+  const b = BIKES[key], g = new THREE.Group();
+  const mat = c => new THREE.MeshLambertMaterial({color:c});
+  const paint = mat(b.color), black = mat(0x111111), metal = mat(0x999999);
+  const box = (w,h,d,m,x,y,z,rx=0) => {
+    const o = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), m);
+    o.position.set(x,y,z); o.rotation.x = rx; g.add(o); return o;
+  };
+  g.userData.wheels = [-.68,.62].map(z => {
+    const w = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(b.wheel-.07,.07,10,24), black);
+    tire.rotation.y = Math.PI/2;
+    w.add(tire, new THREE.Mesh(new THREE.BoxGeometry(.03,b.wheel*1.7,.04), metal),
+               new THREE.Mesh(new THREE.BoxGeometry(.03,.04,b.wheel*1.7), metal));
+    w.position.set(0,b.wheel,z); g.add(w); return w;
+  });
+  box(.22,.34,.55,black, 0,.52,0);              // battery
+  box(.26,.2,.5,paint, 0,.78,-.15);             // tank cover
+  box(.2,.09,.62,black, 0,.84,.32);             // seat
+  box(.05,.75,.07,metal, .1,.68,-.57,.38);      // forks
+  box(.05,.75,.07,metal,-.1,.68,-.57,.38);
+  box(.7,.04,.04,black, 0,1.08,-.43);           // handlebars
+  box(.07,.07,.65,metal, 0,.45,.33);            // swingarm
+  if (b.sport){
+    box(.36,.42,.4,paint, 0,.78,-.48,.3);       // fairing
+    box(.24,.18,.4,paint, 0,.9,.6,.2);          // tail
+  } else {
+    box(.2,.04,.42,paint, 0,b.wheel*2+.1,-.7);  // fenders
+    box(.2,.04,.48,paint, 0,.88,.7,.15);
+  }
+  if (withRider){
+    box(.34,.55,.24,paint, 0,1.25,.08,-.35);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(.16,16,12), black);
+    head.position.set(0,1.65,-.08); g.add(head);
+  }
+  g.rotation.order = 'YXZ';
+  return g;
+}
+
+// ---------- Player ----------
+const me = {bike:null, mesh:null, x:0, y:0, z:5, h:0, v:0, vy:0, lean:0};
+function spawn(key){
+  if (me.mesh) scene.remove(me.mesh);
+  me.bike = key; me.mesh = makeBike(key,false); me.v = 0;
+  scene.add(me.mesh);
+  menuOpen(false);
+}
+function reset(){ Object.assign(me,{x:(Math.random()-.5)*6, y:0, z:5, h:0, v:0, vy:0}); }
+
+// ---------- Multiplayer (host relays everyone) ----------
+const PREFIX = 'emotovr-game-';
+let peer=null, hostConn=null, isHost=false, code='', status='Offline';
+const conns = new Map(), states = {}, remotes = {};
+
+function leave(msg='Offline'){
+  const old = peer; peer = null; hostConn = null; isHost = false;
+  if (old) old.destroy();
+  conns.clear();
+  for (const id in states) delete states[id];
+  syncRemotes({});
+  status = msg; draw();
+}
+function host(){
+  leave('Creating lobby...');
+  const c = String(Math.floor(1000+Math.random()*9000));
+  const p = peer = new Peer(PREFIX+c);
+  p.on('open', () => { isHost = true; status = 'Hosting. Code: '+c; draw(); });
+  p.on('error', e => { if (p===peer) leave('Error: '+e.type+'. Try again.'); });
+  p.on('connection', conn => {
+    conn.on('open', () => {
+      if (conns.size >= 7) return conn.close();
+      conns.set(conn.peer, conn);
+    });
+    conn.on('data', d => { if (conns.has(conn.peer)) states[conn.peer] = d; });
+    conn.on('close', () => { conns.delete(conn.peer); delete states[conn.peer]; });
+  });
+}
+function join(c){
+  leave('Joining '+c+'...');
+  const p = peer = new Peer();
+  p.on('error', e => { if (p===peer) leave('Could not join: '+e.type); });
+  p.on('open', () => {
+    hostConn = p.connect(PREFIX+c);
+    hostConn.on('open', () => { status = 'In lobby '+c; draw(); });
+    hostConn.on('data', all => { delete all[p.id]; syncRemotes(all); });
+    hostConn.on('close', () => { if (p===peer) leave('Lobby closed or full'); });
+  });
+}
+function syncRemotes(all){
+  for (const id in remotes)
+    if (!all[id]?.bike){ scene.remove(remotes[id].mesh); delete remotes[id]; }
+  for (const id in all){
+    const s = all[id];
+    if (!BIKES[s.bike]) continue;
+    let r = remotes[id];
+    if (!r || r.s.bike !== s.bike){
+      if (r) scene.remove(r.mesh);
+      r = remotes[id] = {mesh:makeBike(s.bike,true), s};
+      r.mesh.position.set(s.x,s.y,s.z);
+      scene.add(r.mesh);
+    }
+    r.s = s;
+  }
+}
+setInterval(() => {
+  const mine = {bike:me.bike, x:me.x, y:me.y, z:me.z, h:me.h, lean:me.lean};
+  if (isHost){
+    syncRemotes(states);
+    const all = {...states, [peer.id]:mine};
+    for (const c of conns.values()) if (c.open) c.send(all);
+  } else if (hostConn?.open) hostConn.send(mine);
+}, 50);
+
+// ---------- In-world menu (works in VR and desktop) ----------
+function panel(w,h,pw,ph){
+  const cv = document.createElement('canvas'); cv.width=pw; cv.height=ph;
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w,h),
+    new THREE.MeshBasicMaterial({map:tex, depthTest:false, transparent:true}));
+  mesh.renderOrder = 10; rig.add(mesh);
+  return {mesh, tex, ctx:cv.getContext('2d')};
+}
+const menu = panel(1.2,.9,800,600), hud = panel(.4,.1,400,100);
+menu.mesh.position.set(0,0,-1.2);
+hud.mesh.position.set(0,-.4,-.9);
+let screen='main', buttons=[], typed='';
+
+function draw(){
+  const c = menu.ctx;
+  c.fillStyle = '#15171c'; c.fillRect(0,0,800,600);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  buttons = [];
+  const text = (t,y,s=30) => { c.fillStyle='#fff'; c.font=s+'px sans-serif'; c.fillText(t,400,y); };
+  const btn = (t,x,y,w,h,fn) => {
+    c.fillStyle='#34405a'; c.fillRect(x,y,w,h);
+    c.fillStyle='#fff'; c.font='28px sans-serif'; c.fillText(t,x+w/2,y+h/2);
+    buttons.push({x,y,w,h,fn});
+  };
+  text(status,40);
+  if (screen==='main'){
+    text('Spawn a bike',95,36);
+    Object.keys(BIKES).forEach((k,i) =>
+      btn(BIKES[k].name, 40+(i%2)*370, 130+Math.floor(i/2)*100, 350, 80, () => spawn(k)));
+    btn('Host lobby', 40,370,230,80, host);
+    btn('Join lobby', 285,370,230,80, () => { screen='join'; typed=''; });
+    btn('Leave lobby',530,370,230,80, () => leave());
+    btn('Close menu', 285,480,230,70, () => { if (me.bike) menuOpen(false); });
+  } else {
+    text('Enter code: '+typed.padEnd(4,'_'),100,44);
+    ['1','2','3','4','5','6','7','8','9','Back','0','Delete'].forEach((k,i) =>
+      btn(k, 205+(i%3)*135, 150+Math.floor(i/3)*100, 120, 85, () => {
+        if (k==='Back') screen='main';
+        else if (k==='Delete') typed = typed.slice(0,-1);
+        else if ((typed+=k).length===4){ screen='main'; join(typed); }
+      }));
+  }
+  menu.tex.needsUpdate = true;
+}
+function menuOpen(v){ menu.mesh.visible = v; draw(); }
+draw();
+
+const ray = new THREE.Raycaster();
+function press(){
+  if (!menu.mesh.visible) return;
+  const hit = ray.intersectObject(menu.mesh)[0];
+  if (!hit) return;
+  const x = hit.uv.x*800, y = (1-hit.uv.y)*600;
+  const b = buttons.find(b => x>b.x && x<b.x+b.w && y>b.y && y<b.y+b.h);
+  if (b){ b.fn(); draw(); }
+}
+for (let i=0;i<2;i++){
+  const ctl = renderer.xr.getController(i);
+  ctl.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+    [new THREE.Vector3(), new THREE.Vector3(0,0,-2)])));
+  ctl.addEventListener('selectstart', () => { ray.setFromXRController(ctl); press(); });
+  rig.add(ctl);
+}
+renderer.domElement.addEventListener('click', e => {
+  ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1, 1-e.clientY/innerHeight*2), camera);
+  press();
+});
+
+// ---------- Controls ----------
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code==='KeyM' && me.bike) menuOpen(!menu.mesh.visible);
+  if (e.code==='KeyR') reset();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+
+let prevA=false, prevB=false;
+function input(){
+  let gas = keys.KeyW?1:0, brake = keys.KeyS?1:0;
+  let steer = (keys.KeyD?1:0) - (keys.KeyA?1:0);
+  let a=false, b=false;
+  for (const src of renderer.xr.getSession()?.inputSources ?? []){
+    const p = src.gamepad; if (!p) continue;
+    if (src.handedness==='right'){ gas = Math.max(gas, p.buttons[0].value); }
+    if (src.handedness==='left'){
+      brake = Math.max(brake, p.buttons[0].value);
+      if (Math.abs(p.axes[2])>.15) steer = p.axes[2];
+    }
+    a ||= !!p.buttons[4]?.pressed;
+    b ||= !!p.buttons[5]?.pressed;
+  }
+  if (a && !prevA) reset();
+  if (b && !prevB && me.bike) menuOpen(!menu.mesh.visible);
+  prevA=a; prevB=b;
+  return menu.mesh.visible ? {gas:0,brake:0,steer:0} : {gas,brake,steer};
+}
+
+// ---------- Loop ----------
+const clock = new THREE.Clock();
+let hudTime = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05);
+  const i = input(), b = BIKES[me.bike];
+  if (b){
+    const off = b.sport ? b.grip : 1;   // street bike struggles on dirt
+    me.v += (i.gas*b.acc*off*(1-me.v/b.top) - i.brake*14 - me.v*.15) * dt;
+    me.v = Math.max(0, me.v);
+    me.h -= i.steer*b.turn*b.grip*Math.min(me.v/6,1)*dt;
+    me.x = THREE.MathUtils.clamp(me.x - Math.sin(me.h)*me.v*dt, -105, 105);
+    me.z = THREE.MathUtils.clamp(me.z - Math.cos(me.h)*me.v*dt, -105, 105);
+    const oldY = me.y;
+    me.vy -= 9.8*dt; me.y += me.vy*dt;
+    const gy = ground(me.x,me.z);
+    if (me.y < gy){ me.vy = THREE.MathUtils.clamp((gy-oldY)/dt, -2, 12); me.y = gy; }
+    me.lean += (-i.steer*Math.min(me.v/15,1)*.5 - me.lean)*Math.min(1,dt*6);
+    me.mesh.position.set(me.x,me.y,me.z);
+    me.mesh.rotation.set(THREE.MathUtils.clamp(me.vy*.04,-.3,.4), me.h, me.lean);
+    me.mesh.userData.wheels.forEach(w => w.rotation.x -= me.v*dt/b.wheel);
+  }
+  // Camera stays level (no lean or pitch) to reduce motion sickness
+  rig.position.set(me.x + Math.sin(me.h)*.3, me.y+1.5, me.z + Math.cos(me.h)*.3);
+  rig.rotation.y = me.h;
+
+  for (const id in remotes){
+    const {mesh,s} = remotes[id];
+    mesh.position.lerp(new THREE.Vector3(s.x,s.y,s.z), Math.min(1,dt*12));
+    mesh.rotation.set(0,s.h,s.lean);
+  }
+  if ((hudTime+=dt) > .1){
+    hudTime = 0;
+    const c = hud.ctx;
+    c.clearRect(0,0,400,100);
+    c.fillStyle='#fff'; c.font='bold 48px sans-serif'; c.textAlign='center';
+    c.fillText(Math.round(me.v*2.237)+' mph', 200, 65);
+    hud.tex.needsUpdate = true;
+  }
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
